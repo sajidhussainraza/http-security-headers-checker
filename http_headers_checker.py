@@ -15,6 +15,7 @@ Usage:
 """
 
 import argparse
+import hashlib
 import json
 import sys
 import urllib.error
@@ -224,6 +225,93 @@ def fetch_headers(url):
                 dict(response.headers.items()))
 
 
+SARIF_LEVELS = {"FAIL": "error", "WARN": "warning", "INFO": "note"}
+SARIF_SECURITY_SEVERITY = {"FAIL": "7.0", "WARN": "5.0", "INFO": "1.0"}
+
+
+def _sarif_rule_id(header):
+    return "missing-or-weak-" + header.lower()
+
+
+def build_sarif(report, artifact_uri=None):
+    """SARIF 2.1.0 log for GitHub code scanning / SARIF viewers.
+
+    Only WARN/FAIL checks and INFO disclosures become results; PASS
+    checks stay out, but their rules are still described.
+    """
+    uri = artifact_uri or report.get("final_url") or report["url"]
+    rules = [{
+        "id": _sarif_rule_id(item["header"]),
+        "name": _sarif_rule_id(item["header"]),
+        "shortDescription": {
+            "text": "Missing or weak %s header" % item["header"]},
+        "fullDescription": {
+            "text": "Set a strong %s response header." % item["header"]},
+        "help": {"text": "Set a strong %s response header." % item["header"]},
+        "defaultConfiguration": {"level": "warning"},
+        "properties": {"security-severity": "5.0", "tags": ["security"]},
+    } for item in report["results"]]
+    if report["info"]:
+        rules.append({
+            "id": "information-disclosure", "name": "information-disclosure",
+            "shortDescription": {"text": "Header discloses stack/version info"},
+            "fullDescription": {"text": "Remove or genericise headers that "
+                                        "disclose stack or version info."},
+            "help": {"text": "Remove or genericise headers that disclose "
+                             "stack or version info."},
+            "defaultConfiguration": {"level": "note"},
+            "properties": {"security-severity": "1.0", "tags": ["security"]},
+        })
+    results = []
+    for item in report["results"]:
+        if item["status"] == "PASS":
+            continue
+        message = "%s: %s Fix: %s" % (item["header"], item["detail"],
+                                      item["advice"])
+        fingerprint = hashlib.sha256(
+            ("%s|%s|%s" % (_sarif_rule_id(item["header"]), uri, message))
+            .encode()).hexdigest()
+        results.append({
+            "ruleId": _sarif_rule_id(item["header"]),
+            "level": SARIF_LEVELS[item["status"]],
+            "message": {"text": message},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": uri}}}],
+            "partialFingerprints": {"finding/v1": fingerprint},
+            "properties": {"header": item["header"],
+                           "status": item["status"],
+                           "points": item["points"], "max": item["max"]},
+        })
+    for note in report["info"]:
+        fingerprint = hashlib.sha256(
+            ("information-disclosure|%s|%s" % (uri, note)).encode()
+        ).hexdigest()
+        results.append({
+            "ruleId": "information-disclosure",
+            "level": "note",
+            "message": {"text": note},
+            "locations": [{"physicalLocation": {
+                "artifactLocation": {"uri": uri}}}],
+            "partialFingerprints": {"finding/v1": fingerprint},
+            "properties": {"status": "INFO"},
+        })
+    return {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "http-security-headers-checker",
+                "informationUri": "https://github.com/sajidhussainraza/"
+                                  "http-security-headers-checker",
+                "rules": rules,
+            }},
+            "results": results,
+            "properties": {"url": report["url"], "score": report["score"],
+                           "grade": report["grade"]},
+        }],
+    }
+
+
 def format_report(report, status, final_url):
     lines = []
     lines.append("URL:    %s" % report["url"])
@@ -248,8 +336,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Grade a site's HTTP security headers.")
     parser.add_argument("url", help="URL to check (include https://)")
-    parser.add_argument("--json", action="store_true",
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true",
                         help="Print the report as JSON")
+    output.add_argument("--sarif", action="store_true",
+                        help="Print the report as SARIF 2.1.0")
     args = parser.parse_args(argv)
     url = args.url
     if "://" not in url:
@@ -261,7 +352,9 @@ def main(argv=None):
               file=sys.stderr)
         return 1
     report = evaluate(url, headers)
-    if args.json:
+    if args.sarif:
+        print(json.dumps(build_sarif(report, final_url), indent=2))
+    elif args.json:
         report["http_status"] = status
         report["final_url"] = final_url
         print(json.dumps(report, indent=2))

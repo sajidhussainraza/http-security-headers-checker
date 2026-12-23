@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Self-check tests for http_headers_checker.py (all offline)."""
 
+import contextlib
+import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -154,6 +157,58 @@ class TestFetch(unittest.TestCase):
                          "max-age=31536000")
         request = mock_open.call_args[0][0]
         self.assertEqual(request.get_method(), "HEAD")
+
+
+class TestSarif(unittest.TestCase):
+    def test_sarif_structure_and_rule_refs(self):
+        doc = h.build_sarif(h.evaluate("https://example.com", {}))
+        self.assertEqual(doc["version"], "2.1.0")
+        self.assertIn("sarif-2.1.0", doc["$schema"])
+        run = doc["runs"][0]
+        self.assertEqual(run["tool"]["driver"]["name"],
+                         "http-security-headers-checker")
+        rule_ids = {r["id"] for r in run["tool"]["driver"]["rules"]}
+        self.assertTrue(run["results"])
+        for result in run["results"]:
+            self.assertIn(result["ruleId"], rule_ids)
+            loc = result["locations"][0]["physicalLocation"]
+            self.assertEqual(loc["artifactLocation"]["uri"],
+                             "https://example.com")
+        self.assertTrue(any(r["level"] == "error" for r in run["results"]))
+        self.assertEqual(run["properties"]["grade"], "F")
+
+    def test_sarif_clean_headers_have_no_results(self):
+        run = h.build_sarif(h.evaluate("https://example.com", GOOD))["runs"][0]
+        self.assertEqual(run["results"], [])
+        self.assertEqual(len(run["tool"]["driver"]["rules"]), 6)
+
+    def test_sarif_warn_and_info_levels(self):
+        headers = dict(GOOD)
+        headers["strict-transport-security"] = "max-age=1000"
+        headers["server"] = "nginx/1.25.0"
+        run = h.build_sarif(h.evaluate("https://example.com", headers))["runs"][0]
+        by_rule = {r["ruleId"]: r["level"] for r in run["results"]}
+        self.assertEqual(
+            by_rule["missing-or-weak-strict-transport-security"], "warning")
+        self.assertEqual(by_rule["information-disclosure"], "note")
+
+    def test_sarif_fingerprints_stable(self):
+        report = h.evaluate("https://example.com", {})
+        first = h.build_sarif(report)["runs"][0]["results"]
+        second = h.build_sarif(report)["runs"][0]["results"]
+        self.assertEqual([r["partialFingerprints"] for r in first],
+                         [r["partialFingerprints"] for r in second])
+
+    def test_cli_sarif_exit_code_unchanged(self):
+        out = io.StringIO()
+        with patch("http_headers_checker.fetch_headers",
+                   return_value=("https://example.com", 200, {})):
+            with contextlib.redirect_stdout(out):
+                code = h.main(["https://example.com", "--sarif"])
+        self.assertEqual(code, 0)
+        doc = json.loads(out.getvalue())
+        self.assertEqual(doc["version"], "2.1.0")
+        self.assertTrue(doc["runs"][0]["results"])
 
 
 if __name__ == "__main__":

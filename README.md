@@ -48,6 +48,14 @@ python3 http_headers_checker.py https://example.com
 python3 http_headers_checker.py https://example.com --json
 ```
 
+### SARIF output
+
+```bash
+python3 http_headers_checker.py https://example.com --sarif > results.sarif
+```
+
+Emits SARIF 2.1.0 for GitHub code scanning or any SARIF viewer. FAIL checks map to SARIF level `error`, WARN to `warning`, and INFO disclosures to `note` (PASS checks produce no result); exit codes are unchanged.
+
 ## What it checks
 
 This is a web security tool. The checks map to the OWASP Application
@@ -88,11 +96,11 @@ Four worked examples (perfect, bare, half-configured, weak) are in
 python3 test_checker.py
 ```
 
-15 self-check tests, all offline: full and empty header sets, weak
+20 self-check tests, all offline: full and empty header sets, weak
 values (short HSTS, `unsafe-inline` CSP, `unsafe-url` referrer),
 `frame-ancestors` covering a missing `X-Frame-Options`, case-insensitive
 header names, INFO-only disclosures, grade boundaries, and a mocked
-HEAD fetch. 15/15 pass. A GitHub Actions workflow
+HEAD fetch. 20/20 pass. A GitHub Actions workflow
 (`.github/workflows/tests.yml`) runs the same suite on Python 3.11
 and 3.12.
 

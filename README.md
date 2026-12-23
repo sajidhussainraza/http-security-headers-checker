@@ -1,5 +1,7 @@
 # HTTP Security Headers Checker
 
+> Safe use: scan only systems you own or have permission to test.
+
 A small, dependency-free Python CLI tool (standard library only) that
 fetches a site's response headers and grades it on the security headers
 that matter most, with a concrete fix for every gap it finds.
